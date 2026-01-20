@@ -1,0 +1,7 @@
+lap,driver,time_sec
+2,ALB,2.24
+X,ALB,2.18
+16,ALB,NOT_A_NUMBER
+27,VER,2.10
+5,LEC,2.30,EXTRA_COLUMN
+27, ,2.10
