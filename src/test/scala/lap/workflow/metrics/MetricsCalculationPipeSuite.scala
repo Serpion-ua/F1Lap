@@ -6,8 +6,11 @@ import fs2.Stream
 import lap.domain.{DriverId, DriverLaps, PitStop}
 import lap.metrics.{DriverMetrics, MetricsCalculator}
 import munit.CatsEffectSuite
+import org.typelevel.log4cats.Logger
+import org.typelevel.log4cats.slf4j.Slf4jLogger
 
 final class MetricsCalculationPipeSuite extends CatsEffectSuite {
+  implicit val logger: Logger[IO] = Slf4jLogger.getLoggerFromName[IO]("MetricsCalculationPipeSuite")
 
   test("MetricsCalculationPipe emits metrics on LapsMsg and accumulates pit state before calculate") {
     val driver: DriverId = "ALB"
@@ -139,6 +142,37 @@ final class MetricsCalculationPipeSuite extends CatsEffectSuite {
       }
   }
 
+  test("MetricsCalculationPipe keeps only the first pit stop time for duplicate lap ids") {
+    val driver: DriverId = "DUP"
+
+    val pitFirst = PitStop(driver = driver, lapId = 3, pitSeconds = 5.0)
+    val pitDup = PitStop(driver = driver, lapId = 3, pitSeconds = 2.0)
+
+    val laps = DriverLaps(driver, Vector(100.0, 101.0, 102.0))
+
+    val expected = DriverMetrics(driver, 0.0.some, 0.0.some, None, None, None, None)
+
+    val calc = new MetricsCalculator {
+      override def calculate(driverId: DriverId, st: DriverState): DriverMetrics = {
+        assertEquals(driverId, driver)
+        assertEquals(st.pitLaps.size, 1)
+        assert(st.pitLaps.contains(3), "expected pit lap 3 in pitLaps")
+        assertEquals(st.pitAgg.getMin, Some(5.0))
+        assertEquals(st.pitAgg.getAvg, Some(5.0))
+        expected
+      }
+    }
+
+    Stream[IO, DriverMessage](
+      PitMsg(pitFirst),
+      PitMsg(pitDup),
+      LapsMsg(laps)
+    ).through(MetricsCalculationPipe.pipe[IO](calc))
+      .compile
+      .toList
+      .map(out => assertEquals(out, List(expected)))
+  }
+
   test("MetricsCalculationPipe emits metrics for each LapsMsg; second LapsMsg creates new state") {
     val driver: DriverId = "LEC"
     val laps1 = DriverLaps(driver, Vector(1.0))
@@ -174,23 +208,38 @@ final class MetricsCalculationPipeSuite extends CatsEffectSuite {
       .map(out => assertEquals(out, List(m1, m2)))
   }
 
-  test("PitMsg after LapsMsg does not affect already-emitted metrics (assumption: pits come first)") {
+  test("PitMsg after LapsMsg emits separate pit-only metrics after stream ends") {
     val driver: DriverId = "SAI"
     val laps = DriverLaps(driver, Vector(100.0, 101.0))
 
     val pitLate = PitStop(driver = driver, lapId = 2, pitSeconds = 2.0)
 
-    val m = DriverMetrics(driver, 0.0.some, 0.0.some, None, None, None, None)
+    val mLaps = DriverMetrics(driver, 0.0.some, 0.0.some, None, None, None, None)
+    val mPits = DriverMetrics(driver, None, None, 2.0.some, 2.0.some, None, None)
 
-    // first calculate should see no pits
-    // the late pit should go into a new state, but without a subsequent LapsMsg it will never emit
+    var calls = 0
+
     val calc = new MetricsCalculator {
       override def calculate(driverId: DriverId, st: DriverState): DriverMetrics = {
-        assertEquals(driverId, driver)
-        assert(st.pitLaps.isEmpty, "late pit should NOT be visible during calculate")
-        assertEquals(st.pitAgg.getAvg, None)
-        assertEquals(st.driverLaps, Some(laps))
-        m
+        calls += 1
+        calls match {
+          case 1 =>
+            assertEquals(driverId, driver)
+            assert(st.pitLaps.isEmpty, "late pit should NOT be visible during lap calculation")
+            assertEquals(st.pitAgg.getAvg, None)
+            assertEquals(st.driverLaps, Some(laps))
+            mLaps
+          case 2 =>
+            assertEquals(driverId, driver)
+            assertEquals(st.driverLaps, None)
+            assertEquals(st.pitLaps.size, 1)
+            assert(st.pitLaps.contains(2), "expected pit lap 2 in pitLaps")
+            assertEquals(st.pitAgg.getAvg, Some(2.0))
+            assertEquals(st.pitAgg.getMin, Some(2.0))
+            mPits
+          case n =>
+            fail(s"Unexpected calculate call count: $n")
+        }
       }
     }
 
@@ -203,8 +252,7 @@ final class MetricsCalculationPipeSuite extends CatsEffectSuite {
       .compile
       .toList
       .map { out =>
-        // only emitted once (on LapsMsg)
-        assertEquals(out, List(m))
+        assertEquals(out, List(mLaps, mPits))
       }
   }
 }

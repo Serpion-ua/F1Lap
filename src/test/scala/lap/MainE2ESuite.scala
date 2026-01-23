@@ -31,6 +31,12 @@ final class MainE2ESuite extends CatsEffectSuite {
       .compile
       .string
 
+  private def withConfigFile[A](path: Path)(fa: IO[A]): IO[A] =
+    IO.blocking(Option(System.getProperty("config.file"))).flatMap { old =>
+      (IO.blocking(System.setProperty("config.file", path.toString)) *> fa)
+        .guarantee(IO.blocking(old.fold(System.clearProperty("config.file"))(System.setProperty("config.file", _))))
+    }
+
   test("Main E2E: runs with CLI args (top=5) and produces expected top_n.csv") {
     mkTempDir("f1lap-e2e").flatMap { dir =>
       val lapsPath     = dir / "lap_times.csv"
@@ -92,18 +98,18 @@ final class MainE2ESuite extends CatsEffectSuite {
         _ <- writeUtf8(expectedPath, expected)
         _ <- writeUtf8(confPath, conf)
 
-        // Make ConfigSource.default load this config file
-        _ <- IO.blocking(System.setProperty("config.file", confPath.toString))
+        _ <- withConfigFile(confPath) {
+          // Run the app
+          for {
+            exit <- Main.run(args)
+            _ = assertEquals(exit, ExitCode.Success)
 
-        // Run the app
-        exit <- Main.run(args)
+            actual   <- readUtf8(outPath)
+            expected <- readUtf8(expectedPath)
 
-        _ = assertEquals(exit, ExitCode.Success)
-
-        actual   <- readUtf8(outPath)
-        expected <- readUtf8(expectedPath)
-
-        _ = assertEquals(actual, expected)
+            _ = assertEquals(actual, expected)
+          } yield ()
+        }
       } yield ()
     }
   }
@@ -172,10 +178,12 @@ final class MainE2ESuite extends CatsEffectSuite {
           s"Fastest lap time,1,C,8.000$nl" +
           s"Fastest lap time,2,B,9.000$nl" +
           s"Fastest lap time,3,A,10.000$nl" +
-          s"Average pit stop time,1,B,2.000$nl" +
-          s"Average pit stop time,2,A,2.500$nl" +
-          s"Fastest pit stop time,1,B,2.000$nl" +
-          s"Fastest pit stop time,2,A,2.500$nl" +
+          s"Average pit stop time,1,D,1.900$nl" +
+          s"Average pit stop time,2,B,2.000$nl" +
+          s"Average pit stop time,3,A,2.500$nl" +
+          s"Fastest pit stop time,1,D,1.900$nl" +
+          s"Fastest pit stop time,2,B,2.000$nl" +
+          s"Fastest pit stop time,3,A,2.500$nl" +
           s"Average pit stop time loss,1,A,10.000$nl" +
           s"Average pit stop time loss,2,B,21.000$nl" +
           s"Smallest pit stop time loss,1,A,10.000$nl" +
@@ -194,14 +202,16 @@ final class MainE2ESuite extends CatsEffectSuite {
         _ <- writeUtf8(expectedPath, expected)
         _ <- writeUtf8(confPath, conf)
 
-        _ <- IO.blocking(System.setProperty("config.file", confPath.toString))
+        _ <- withConfigFile(confPath) {
+          for {
+            exit <- Main.run(args)
+            _ = assertEquals(exit, ExitCode.Success)
 
-        exit <- Main.run(args)
-        _ = assertEquals(exit, ExitCode.Success)
-
-        actual   <- readUtf8(outPath)
-        expected <- readUtf8(expectedPath)
-        _ = assertEquals(actual, expected)
+            actual   <- readUtf8(outPath)
+            expected <- readUtf8(expectedPath)
+            _ = assertEquals(actual, expected)
+          } yield ()
+        }
       } yield ()
     }
   }

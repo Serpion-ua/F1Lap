@@ -19,7 +19,7 @@ Lap data is then streamed. Once a complete lap record for a driver is parsed (on
 After metrics are emitted downstream, all in-memory state associated with that driver (lap data and pit aggregation) is released.
 This ensures that lap data is never accumulated across drivers, preventing unbounded memory growth.
 
-A known limitation of the current design is that metrics are emitted only after lap data for a driver is processed; therefore, if pit stop data exists for a driver but lap data does not, metrics are not produced. This could be addressed by introducing an explicit terminal message (e.g. CALCULATE) sent at the end of the stream or after lap processing completes.
+Metrics are emitted when lap data for a driver is processed. If pit stop data exists for a driver but no lap data is ever received, pit-only metrics are emitted when the stream completes, with lap-based metrics left empty.
 
 ### Top-N selection stage
 Driver metrics are streamed into a final aggregation stage that retains only the best N drivers per metric.
@@ -91,15 +91,14 @@ Configuration defaults are loaded from application.conf and can be overridden vi
 - pit_times.csv rows are considered valid only if they contain exactly three columns  
   (lapId, driverId, pitSeconds).  
   Rows with an unexpected number of columns are skipped.
+- if pit_times.csv contains duplicate pit stop records for the same driver and lap, only the first occurrence is considered.
 - In lap_times.csv, lap times for a driver are parsed until the first malformed or empty lap value.
     - All subsequent lap values on that row are ignored.
-    - No detailed error information (such as column index or raw value) is currently reported for malformed lap entries.
-- Pit stop metrics are not computed if lap data for a driver is absent.
+- The implementation assumes each driver appears only once in lap_times.csv; if duplicate driver rows appear, only the first row uses any collected pit data and subsequent rows are treated as lap-only.
+- Pit stop metrics are emitted even if lap data for a driver is absent; lap-based metrics are None in that case.
 - The implementation does not perform semantic validation across datasets, for example:
     - a pit stop referencing lap N when lap N does not exist in lap_times.csv
     - multiple pit stops on the same lap
-- The implementation assumes there is no duplicate lap-time record per driver  
-  (that is, each driver appears only once in lap_times.csv).
 
 ---
 
@@ -130,7 +129,7 @@ Configuration defaults are loaded from application.conf and can be overridden vi
 - Although file I/O is streaming, each CSV row is materialized in memory as a collection of strings during parsing.
 - The workflow assumes that all pit stop data is processed before lap data.
 - During the pit-processing phase, the in-memory driver state map may grow proportionally to the number of distinct drivers present in pit_times.csv, until corresponding lap data is processed.
-- Late-arriving pit data (after lap metrics are emitted) will not affect already computed results.
+- If the pit-first assumption is violated, late-arriving pit data (after lap metrics are emitted) will not affect already computed lap results, but can produce a separate pit-only metrics entry at stream end.
 
 ---
 
@@ -138,10 +137,6 @@ Configuration defaults are loaded from application.conf and can be overridden vi
 
 - Introduce Refined types (for example, PositiveDouble and NonEmptyString) to enforce domain invariants at the type level.
 - Add a test verifying that summary results are emitted to the console output (logging sink).
-- Add structured and detailed warning messages for malformed CSV data, including:
-  - driver identifier
-  - lap index
-  - raw value
 - Improve pit-loss baseline calculation by excluding:
   - the first lap
   - out-laps following pit stops

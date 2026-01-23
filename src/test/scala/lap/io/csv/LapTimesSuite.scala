@@ -2,6 +2,7 @@ package lap.io.csv
 
 import cats.effect.IO
 import cats.syntax.all._
+import lap.domain.DriverId
 import munit.CatsEffectSuite
 import org.typelevel.log4cats.Logger
 import org.typelevel.log4cats.slf4j.Slf4jLogger
@@ -35,7 +36,7 @@ EV""")) //including driver with new line symbol in name
     val reader = new LapTimes[IO](p.some, 64 * 1024)
 
     reader.readFileToStream().compile.toList.map { rows =>
-      assertEquals(rows.map(_.driver), List("ALB", "VER", "TER", "RET"))
+      assertEquals(rows.map(_.driver), List("ALB", "VER", "TER", "RET", "KLO"))
 
       val alb = rows.head
       assertEquals(alb.lapsSec, Vector(112.18, 138.765))
@@ -48,6 +49,9 @@ EV""")) //including driver with new line symbol in name
 
       val ret = rows(3)
       assertEquals(ret.lapsSec, Vector(2.0))
+
+      val klo = rows(4)
+      assertEquals(klo.lapsSec, Vector())
     }
   }
 
@@ -58,6 +62,15 @@ EV""")) //including driver with new line symbol in name
     reader.readFileToStream().compile.toList.map { rows =>
       assertEquals(rows.map(_.driver), List("ALB"))
       assertEquals(rows.head.lapsSec, Vector(112.18, 138.765, 136.656))
+    }
+  }
+
+  test("LapTimes returns empty drivers stream if csv file is empty") {
+    val p = resourcePath("lap_times_empty.csv")
+    val reader = new LapTimes[IO](p.some, 64 * 1024)
+
+    reader.readFileToStream().compile.toList.map { rows =>
+      assertEquals(rows.map(_.driver), List.empty[DriverId])
     }
   }
 }
